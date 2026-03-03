@@ -1,0 +1,134 @@
+"""FastAPI server exposing the Qwen3-TTS voice cloning pipeline as a REST API."""
+
+import logging
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import Response
+
+sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
+
+from voiceclone_qwen.audio import AudioProcessor  # noqa: E402
+from voiceclone_qwen.model import QwenTTSModel  # noqa: E402
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+logger = logging.getLogger(__name__)
+
+app = FastAPI(title="Voice Clone API", version="1.0.0")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Model is loaded once on first use and reused across requests.
+_model: QwenTTSModel | None = None
+
+
+def get_model() -> QwenTTSModel:
+    global _model
+    if _model is None:
+        logger.info("Loading Qwen3-TTS model (first request)...")
+        _model = QwenTTSModel()
+        logger.info("Model ready.")
+    return _model
+
+
+# ---------------------------------------------------------------------------
+# Endpoints
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/health")
+def health():
+    return {"status": "ok", "model_loaded": _model is not None}
+
+
+@app.post("/api/transcribe")
+async def transcribe(
+    audio: UploadFile = File(...),
+    language: str = Form("Auto"),
+):
+    """
+    Transcribe an uploaded audio file using Whisper.
+
+    Returns {"transcript": "<text>"}.
+    """
+    suffix = Path(audio.filename or "audio.wav").suffix or ".wav"
+
+    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
+        shutil.copyfileobj(audio.file, tmp)
+        tmp_path = Path(tmp.name)
+
+    try:
+        processor = AudioProcessor()
+        lang = language if language != "Auto" else None
+        transcript = processor.transcribe(tmp_path, language=lang)
+        return {"transcript": transcript}
+    except ImportError:
+        raise HTTPException(
+            status_code=500,
+            detail="openai-whisper is not installed. Run: pip install openai-whisper",
+        )
+    except Exception as exc:
+        logger.exception("Transcription failed")
+        raise HTTPException(status_code=500, detail=str(exc))
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+
+@app.post("/api/clone")
+async def clone(
+    ref_audio: UploadFile = File(...),
+    ref_text: str = Form(...),
+    text: str = Form(...),
+    language: str = Form("English"),
+    speed: float = Form(1.0),
+):
+    """
+    Generate speech in the uploaded reference voice.
+
+    Returns a WAV audio file.
+    """
+    ref_suffix = Path(ref_audio.filename or "ref.wav").suffix or ".wav"
+
+    with tempfile.NamedTemporaryFile(suffix=ref_suffix, delete=False) as ref_tmp:
+        shutil.copyfileobj(ref_audio.file, ref_tmp)
+        ref_path = Path(ref_tmp.name)
+
+    out_path = Path(tempfile.mktemp(suffix=".wav"))
+
+    try:
+        model = get_model()
+        model.generate_speech(
+            text=text,
+            output_path=out_path,
+            ref_audio_path=ref_path,
+            ref_text=ref_text,
+            language=language,
+        )
+
+        if speed != 1.0:
+            processor = AudioProcessor()
+            speed_path = Path(tempfile.mktemp(suffix=".wav"))
+            if processor.adjust_speed(out_path, speed_path, speed):
+                out_path.unlink(missing_ok=True)
+                out_path = speed_path
+            else:
+                speed_path.unlink(missing_ok=True)
+
+        audio_bytes = out_path.read_bytes()
+        return Response(content=audio_bytes, media_type="audio/wav")
+
+    except Exception as exc:
+        logger.exception("Clone failed")
+        raise HTTPException(status_code=500, detail=str(exc))
+    finally:
+        ref_path.unlink(missing_ok=True)
+        out_path.unlink(missing_ok=True)

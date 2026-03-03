@@ -32,6 +32,10 @@ install-dev: venv
 	@echo "✓ Done. Activate with: source $(VENV)/bin/activate"
 	@echo "   Re-run 'make install-dev' after any code changes."
 
+## Install API server dependencies (FastAPI + uvicorn)
+install-api: venv
+	$(PIP) install -r api/requirements.txt
+
 ## Reinstall only this package (fast — after editing source code)
 reinstall:
 	$(PIP) install ".[transcribe,dev]"
@@ -39,6 +43,30 @@ reinstall:
 ## Remove the virtual environment and compiled artefacts
 clean:
 	rm -rf $(VENV) __pycache__ .pytest_cache dist *.egg-info src/*.egg-info
+
+# ── API server ────────────────────────────────────────────────────────────────
+
+.PHONY: api
+
+## Start the FastAPI server (http://localhost:8000)
+## Run this in a separate terminal before using the web UI.
+##   make api
+api:
+	$(VENV_BIN)/uvicorn api.server:app --reload --host 0.0.0.0 --port 8000
+
+# ── Web UI ────────────────────────────────────────────────────────────────────
+
+.PHONY: web-install web
+
+## Install Next.js dependencies
+web-install:
+	cd web && npm install
+
+## Start the Next.js dev server (http://localhost:3000)
+## Run this in a separate terminal alongside `make api`.
+##   make web
+web:
+	cd web && npm run dev
 
 # ── Voice cloning ────────────────────────────────────────────────────────────
 
@@ -147,8 +175,14 @@ help:
 	@echo "Setup"
 	@echo "  make install        Create venv and install core deps"
 	@echo "  make install-dev    Create venv and install all deps (+ Whisper, dev tools)"
+	@echo "  make install-api    Install FastAPI server deps"
+	@echo "  make web-install    Install Next.js UI deps"
 	@echo "  make reinstall      Reinstall this package only (fast, after code changes)"
 	@echo "  make clean          Remove venv and build artefacts"
+	@echo ""
+	@echo "Web UI + API"
+	@echo "  make api            Start FastAPI server on :8000  (run in a separate terminal)"
+	@echo "  make web            Start Next.js UI on :3000      (run in a separate terminal)"
 	@echo ""
 	@echo "Voice cloning"
 	@echo "  make download-ref [MIN_DUR=10] [MAX_DUR=20] [ROW=N]"

@@ -62,3 +62,8 @@ htmlcov/
 
 # macOS
 .DS_Store
+
+# Next.js
+web/.next/
+web/node_modules/
+web/out/
