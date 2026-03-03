@@ -1,0 +1,19 @@
+# ── System dependencies (install via Homebrew) ────────────────────────────────
+# brew install ffmpeg   — required by openai-whisper for audio decoding
+# brew install sox      — required by qwen-tts audio tokenizer
+
+# ── Python dependencies ───────────────────────────────────────────────────────
+torch>=2.0.0
+qwen-tts
+soundfile>=0.12.1
+numpy>=1.24.0
+librosa>=0.10.0
+accelerate>=0.24.0
+scipy>=1.10.0
+huggingface_hub>=0.23.0
+pyarrow>=14.0.0
+
+# ── Optional ──────────────────────────────────────────────────────────────────
+# openai-whisper        — enables --auto-transcribe and `tts transcribe`
+# flash-attn            — faster inference (Linux/CUDA only)
+#   pip install flash-attn --no-build-isolation
