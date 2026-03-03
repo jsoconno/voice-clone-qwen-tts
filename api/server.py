@@ -5,6 +5,7 @@ import shutil
 import sys
 import tempfile
 from pathlib import Path
+from typing import Optional
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -86,10 +87,14 @@ async def transcribe(
 @app.post("/api/clone")
 async def clone(
     ref_audio: UploadFile = File(...),
-    ref_text: str = Form(...),
+    ref_text: str = Form(""),
     text: str = Form(...),
     language: str = Form("English"),
     speed: float = Form(1.0),
+    pitch: float = Form(0.0),
+    temperature: float = Form(0.9),
+    x_vector_only_mode: bool = Form(False),
+    seed: Optional[int] = Form(None),
 ):
     """
     Generate speech in the uploaded reference voice.
@@ -110,12 +115,24 @@ async def clone(
             text=text,
             output_path=out_path,
             ref_audio_path=ref_path,
-            ref_text=ref_text,
+            ref_text=ref_text or None,
             language=language,
+            temperature=temperature,
+            x_vector_only_mode=x_vector_only_mode,
+            seed=seed,
         )
 
+        processor = AudioProcessor()
+
+        if pitch != 0.0:
+            pitch_path = Path(tempfile.mktemp(suffix=".wav"))
+            if processor.adjust_pitch(out_path, pitch_path, pitch):
+                out_path.unlink(missing_ok=True)
+                out_path = pitch_path
+            else:
+                pitch_path.unlink(missing_ok=True)
+
         if speed != 1.0:
-            processor = AudioProcessor()
             speed_path = Path(tempfile.mktemp(suffix=".wav"))
             if processor.adjust_speed(out_path, speed_path, speed):
                 out_path.unlink(missing_ok=True)

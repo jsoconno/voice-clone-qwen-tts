@@ -100,6 +100,9 @@ class QwenTTSModel:
         ref_text: Optional[str] = None,
         language: str = "English",
         speaker_id: Optional[int] = None,
+        temperature: float = 0.9,
+        x_vector_only_mode: bool = False,
+        seed: Optional[int] = None,
     ) -> Path:
         """
         Synthesise speech and save to a wav file.
@@ -120,9 +123,17 @@ class QwenTTSModel:
         """
         logger.info(f"Generating speech: {text[:60]}...")
 
+        if seed is not None:
+            torch.manual_seed(seed)
+            logger.info(f"Seed set to {seed}")
+
         try:
-            if ref_audio_path and ref_text:
-                wavs, sr = self._clone(text, ref_audio_path, ref_text, language)
+            if ref_audio_path and (ref_text or x_vector_only_mode):
+                wavs, sr = self._clone(
+                    text, ref_audio_path, ref_text, language,
+                    temperature=temperature,
+                    x_vector_only_mode=x_vector_only_mode,
+                )
             else:
                 wavs, sr = self._synthesise(text, language, speaker_id)
 
@@ -153,8 +164,10 @@ class QwenTTSModel:
         self,
         text: str,
         ref_audio_path: Path,
-        ref_text: str,
+        ref_text: Optional[str],
         language: str,
+        temperature: float = 0.9,
+        x_vector_only_mode: bool = False,
     ):
         """Call generate_voice_clone with the reference recording."""
         return self._model.generate_voice_clone(
@@ -162,6 +175,8 @@ class QwenTTSModel:
             language=language,
             ref_audio=str(ref_audio_path),
             ref_text=ref_text,
+            x_vector_only_mode=x_vector_only_mode,
+            temperature=temperature,
         )
 
     def _synthesise(self, text: str, language: str, speaker_id: Optional[int] = None):

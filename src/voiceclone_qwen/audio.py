@@ -219,6 +219,56 @@ class AudioProcessor:
             logger.error(f"ffmpeg speed adjustment failed: {e.stderr.decode()}")
             return False
 
+    def adjust_pitch(self, input_path: Path, output_path: Path, semitones: float) -> bool:
+        """
+        Shift pitch by a number of semitones without changing playback speed.
+
+        Uses ffmpeg's asetrate (reinterprets sample rate, shifting pitch) followed
+        by aresample (restores original sample rate). Positive semitones = higher
+        pitch, negative = lower.
+
+        Args:
+            input_path:  Source wav file.
+            output_path: Destination wav file.
+            semitones:   Semitones to shift. ±1 = one half-step, ±12 = one octave.
+
+        Returns:
+            True on success, False if ffmpeg is unavailable or the command fails.
+        """
+        if semitones == 0.0:
+            return True
+
+        if not shutil.which("ffmpeg"):
+            logger.warning("ffmpeg not found — cannot adjust pitch.")
+            return False
+
+        try:
+            info = sf.info(str(input_path))
+            sr = info.samplerate
+        except Exception:
+            sr = self.sample_rate
+
+        factor = 2 ** (semitones / 12)
+        shifted_sr = int(sr * factor)
+        filter_str = f"asetrate={shifted_sr},aresample={sr}"
+
+        try:
+            subprocess.run(
+                [
+                    "ffmpeg", "-y",
+                    "-i", str(input_path),
+                    "-filter:a", filter_str,
+                    str(output_path),
+                ],
+                check=True,
+                capture_output=True,
+            )
+            logger.info(f"Pitch adjusted ({semitones:+.2f} semitones) → {output_path}")
+            return True
+        except subprocess.CalledProcessError as e:
+            logger.error(f"ffmpeg pitch adjustment failed: {e.stderr.decode()}")
+            return False
+
     def resample_with_ffmpeg(
         self, input_path: Path, output_path: Path, target_sr: int
     ) -> bool:
