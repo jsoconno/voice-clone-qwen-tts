@@ -28,17 +28,23 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Model is loaded once on first use and reused across requests.
-_model: QwenTTSModel | None = None
+VALID_MODELS = {
+    "Qwen/Qwen3-TTS-12Hz-0.6B-Base",
+    "Qwen/Qwen3-TTS-12Hz-1.7B-Base",
+}
+
+# Models are loaded lazily and cached by name.
+_model_cache: dict[str, QwenTTSModel] = {}
 
 
-def get_model() -> QwenTTSModel:
-    global _model
-    if _model is None:
-        logger.info("Loading Qwen3-TTS model (first request)...")
-        _model = QwenTTSModel()
-        logger.info("Model ready.")
-    return _model
+def get_model(model_name: str = QwenTTSModel.DEFAULT_MODEL_NAME) -> QwenTTSModel:
+    if model_name not in VALID_MODELS:
+        raise ValueError(f"Unknown model: {model_name}. Valid options: {sorted(VALID_MODELS)}")
+    if model_name not in _model_cache:
+        logger.info(f"Loading model {model_name} (first request for this size)…")
+        _model_cache[model_name] = QwenTTSModel(model_name=model_name)
+        logger.info(f"Model ready: {model_name}")
+    return _model_cache[model_name]
 
 
 # ---------------------------------------------------------------------------
@@ -48,7 +54,12 @@ def get_model() -> QwenTTSModel:
 
 @app.get("/api/health")
 def health():
-    return {"status": "ok", "model_loaded": _model is not None}
+    return {"status": "ok", "loaded_models": list(_model_cache.keys())}
+
+
+@app.get("/api/models")
+def list_models():
+    return {"models": sorted(VALID_MODELS), "loaded": list(_model_cache.keys())}
 
 
 @app.post("/api/transcribe")
@@ -95,6 +106,7 @@ async def clone(
     temperature: float = Form(0.9),
     x_vector_only_mode: bool = Form(False),
     seed: Optional[int] = Form(None),
+    model_name: str = Form(QwenTTSModel.DEFAULT_MODEL_NAME),
 ):
     """
     Generate speech in the uploaded reference voice.
@@ -110,7 +122,7 @@ async def clone(
     out_path = Path(tempfile.mktemp(suffix=".wav"))
 
     try:
-        model = get_model()
+        model = get_model(model_name)
         model.generate_speech(
             text=text,
             output_path=out_path,

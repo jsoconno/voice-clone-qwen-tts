@@ -1,9 +1,0 @@
-# Example prompts for batch generation
-# Lines starting with # are comments and will be skipped
-
-# Test batch generation with these samples
-Hello, this is the first test of batch generation.
-This is the second prompt in the batch.
-Voice cloning technology is advancing rapidly.
-Always use this technology responsibly and ethically.
-Thank you for using this voice cloning system.

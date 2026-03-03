@@ -43,9 +43,6 @@ huggingface/
 *.mp3
 *.flac
 *.ogg
-out/
-outputs/
-output/
 
 # Datasets
 data/

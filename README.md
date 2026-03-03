@@ -1,191 +1,112 @@
 # Voice Clone — Qwen3-TTS
 
-Zero-shot voice cloning and text-to-speech on Apple Silicon (and CUDA/CPU) using
-[Qwen3-TTS](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-Base). Provide a
-short reference recording and the model synthesises new speech in that voice —
-no training required.
+Clone any voice from a short audio sample using [Qwen3-TTS](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-Base) — an open-weight model from Alibaba that runs entirely on your machine. No API keys, no cloud, no training required.
+
+Give it a 10–20 second reference recording, type some text, and get a `.wav` back in that voice. Everything runs locally on Apple Silicon via a browser UI.
+
+---
+
+## How It Works
+
+The model takes three inputs: a reference audio clip, its transcript (what was said), and the new text to synthesise. It encodes the speaker's voice characteristics from the reference and applies them to the new output in a single inference pass.
+
+Two model sizes are available:
+
+| Model | Disk | Speed (M-series) | Quality |
+|---|---|---|---|
+| `Qwen3-TTS-12Hz-0.6B-Base` | ~1.8 GB | ~10–20s / clip | Good |
+| `Qwen3-TTS-12Hz-1.7B-Base` | ~4 GB | ~30–60s / clip | Better |
+
+Both models are downloaded on first use and cached locally. Switching between them in the UI is instant after the initial load.
+
+> **Note on Apple Silicon:** PyTorch's MPS backend doesn't support `float16` for this model — it causes NaN errors during sampling. Both models run in `float32`, which is slower than `bfloat16` on CUDA but numerically stable.
+
+---
 
 ## Requirements
-
-| Requirement | Notes |
-|---|---|
-| macOS (Apple Silicon or Intel) | MPS auto-selected on M1/M2/M3; CUDA on Linux/Windows |
-| Python 3.9+ | Tested on 3.11 via pyenv |
-| [ffmpeg](https://ffmpeg.org/) | Required for Whisper audio decoding |
-| [sox](http://sox.sourceforge.net/) | Required by the qwen-tts audio tokenizer |
-| ~2 GB disk space | Qwen3-TTS model cache (downloaded once on first run) |
-| ~140 MB disk space | Whisper `base` model (downloaded once on first run) |
-
-Install system dependencies via Homebrew:
 
 ```bash
 brew install ffmpeg sox
 ```
 
+- Python 3.9+
+- Node.js 18+
+- ffmpeg (audio decoding, speed and pitch post-processing)
+- sox (required by the qwen-tts tokenizer)
+
+---
+
 ## Setup
 
 ```bash
-# 1. Create a virtual environment and install everything
-make install-dev
-
-# 2. Activate the venv
-source .venv/bin/activate
+make install
 ```
 
-`make install-dev` installs:
-- `qwen-tts` — the Qwen3-TTS inference library
-- `openai-whisper` — for auto-transcribing reference audio
-- `librosa`, `soundfile`, `torch`, and other audio/ML deps
-- Dev tools: `pytest`, `black`, `ruff`
-
-> After editing source code, run `make reinstall` to pick up your changes.
-
-## Quick Start
-
-### 1. Check your reference audio transcript
-
-```bash
-make transcribe
-# or with a custom file:
-make transcribe REF_AUDIO=audio/my-voice.wav
-```
-
-Whisper transcribes `audio/simple-voice.wav` and prints the result. Read it
-carefully — the transcript must match the audio exactly for best cloning quality.
-
-### 2. Clone the voice
-
-```bash
-make clone \
-  TEXT="Believe me, nobody builds walls better than me. Nobody." \
-  OUT=output/cloned.wav
-```
-
-On first run the Qwen3-TTS model (~1–2 GB) downloads automatically. Subsequent
-runs are much faster.
-
-### 3. Listen to the result
-
-Open `output/cloned.wav` in QuickTime or any audio player.
+Creates a `.venv`, installs all Python dependencies (including Whisper for local transcription), installs FastAPI server deps, and runs `npm install` for the web UI. Run once.
 
 ---
 
-## Make Targets
-
-```
-make install        Create venv, install core deps only
-make install-dev    Create venv, install all deps (recommended)
-make reinstall      Reinstall this package only (fast, after code changes)
-make clean          Remove venv and build artefacts
-
-make transcribe     Transcribe the reference audio via Whisper
-make clone          Clone a voice and synthesise new speech
-make speak          Standard TTS (no voice cloning)
-
-make lint           Run ruff linter
-make fmt            Run black formatter
-make test           Run pytest
-make help           Show all targets and variables
-```
-
-### Variables
-
-| Variable | Default | Description |
-|---|---|---|
-| `REF_AUDIO` | `audio/simple-voice.wav` | Reference audio file for cloning |
-| `TEXT` | _(required)_ | Text to synthesise |
-| `OUT` | _(required)_ | Output wav file path |
-| `LANGUAGE` | `English` | Output language |
-
-### Examples
+## Running
 
 ```bash
-# Use a different reference audio
-make clone REF_AUDIO=audio/other.wav TEXT="Hello world" OUT=output/out.wav
+make up
+```
 
-# Standard TTS (no reference voice)
-make speak TEXT="Hello world" OUT=output/hello.wav
+Starts the API server on `:8000` and the Next.js UI on `:3000` in a single terminal. **Ctrl-C stops both.**
 
-# Save the transcript to a file for manual editing
-.venv/bin/tts transcribe audio/simple-voice.wav --out audio/simple-voice.txt
+Then open **http://localhost:3000**.
 
-# Then pass it explicitly instead of re-running Whisper every time
-.venv/bin/tts clone \
-  --ref-audio audio/simple-voice.wav \
-  --ref-text audio/simple-voice.txt \
-  --text "Some new text" \
-  --out output/cloned.wav
+```bash
+make down   # force-kill by port if Ctrl-C isn't enough
 ```
 
 ---
 
-## CLI Reference
+## Using the UI
 
-### `tts speak` — Standard TTS
+**1. Drop a voice** — drag any audio file onto the left panel (or click to browse). You can play it back directly in the panel to verify it loaded correctly.
 
-```bash
-tts speak --text "Your text here" --out output.wav [--language English] [--speaker-id 0]
-```
+**2. Transcribe** — click "Auto-Transcribe" to run Whisper locally and populate the transcript field. Edit it if needed — it must match exactly what is spoken. Accuracy here directly affects cloning quality.
 
-### `tts clone` — Voice Cloning
+**3. Write your script** — type in the large right-hand panel.
 
-```bash
-tts clone \
-  --ref-audio reference.wav \
-  --text "Text to synthesise" \
-  --out output.wav \
-  [--ref-text transcript.txt | --ref-text-inline "exact words"] \
-  [--auto-transcribe] \
-  [--language English]
-```
+**4. Pick a model** — toggle `0.6B` / `1.7B` in the top bar.
 
-Transcript resolution order: `--ref-text-inline` → `--ref-text <file>` → `--auto-transcribe`.
+**5. Adjust settings** — open the slide-in settings panel for finer control:
 
-### `tts batch` — Batch Processing
-
-```bash
-tts batch \
-  --input prompts.txt \
-  --ref-audio reference.wav \
-  --auto-transcribe \
-  --out-dir outputs/
-```
-
-`prompts.txt` format — one prompt per line, lines starting with `#` are ignored:
-
-```text
-# My prompts
-This is the first sentence to generate.
-This is the second sentence.
-```
-
-### `tts transcribe` — Transcribe Audio
-
-```bash
-tts transcribe audio/reference.wav [--out transcript.txt] [--language English]
-```
-
-### Common flags (all subcommands)
-
-| Flag | Description |
+| Setting | What it does |
 |---|---|
-| `--model` | HuggingFace model name or local path |
-| `--device mps\|cuda\|cpu` | Force a specific device (default: auto) |
-| `--cache-dir` | Directory for the model cache |
-| `-v` / `--verbose` | Enable debug logging |
+| Speed | Post-process tempo via ffmpeg `atempo` (0.5× – 1.5×), pitch preserved |
+| Pitch | Shift ±6 semitones via ffmpeg `asetrate + aresample`, speed preserved |
+| Expressiveness | Generation temperature — lower = flatter delivery, higher = more variation |
+| Language | English, Chinese, Japanese, Korean, German, French, Russian, Portuguese, Spanish, Italian |
+| Cloning Mode | *Full Clone* uses transcript + voice (best quality). *Voice Only* uses speaker timbre only — no transcript needed |
+| Seed | Set for reproducible output |
+
+**6. Generate** — hit Generate. An audio player appears when ready with a WAV download.
 
 ---
 
-## Reference Audio Tips
+## Architecture
 
-The quality of voice cloning depends heavily on the reference recording.
+The project is a thin web layer over a local Python inference pipeline:
 
-| ✅ Do | ❌ Avoid |
-|---|---|
-| 10–20 seconds of clear speech | Very short clips (< 3s) |
-| Quiet room, no background noise | Music, echo, or reverb |
-| Moderate volume (no clipping) | Clipping / distortion |
-| A complete sentence or two | Single words |
+```
+Browser (localhost:3000)
+    ↕  HTTP / FormData
+FastAPI server (localhost:8000)
+    ↕  Python function calls
+voiceclone_qwen (model.py + audio.py)
+    ↕  PyTorch / ffmpeg
+Qwen3-TTS (local model cache)
+```
+
+**API endpoints:**
+- `POST /api/transcribe` — accepts a WAV, returns a Whisper transcript
+- `POST /api/clone` — accepts reference audio + generation params, returns a WAV
+- `GET /api/models` — lists available models and which are currently loaded
+
+**Frontend:** single-page Next.js 16 app with a two-panel layout (reference voice left, script right), a slide-in settings panel, and a bottom bar with the generate button and output player.
 
 ---
 
@@ -194,69 +115,45 @@ The quality of voice cloning depends heavily on the reference recording.
 ```
 trump-voice-clone-qwen-tts/
 ├── src/voiceclone_qwen/
-│   ├── __init__.py        # Package init
-│   ├── model.py           # Qwen3-TTS model wrapper
-│   ├── audio.py           # Audio processing & Whisper transcription
-│   └── cli.py             # CLI (speak / clone / batch / transcribe)
-├── audio/
-│   └── simple-voice.wav   # Default reference audio
-├── examples/
-│   └── prompts.txt        # Example batch prompts
-├── scripts/
-│   ├── make_ref.py        # Reference audio validation helper
-│   └── dataset_template.py
-├── tests/
-│   └── test_basic.py
-├── Makefile               # All common tasks
-├── pyproject.toml         # Package config (hatchling build)
-├── requirements.txt       # Core deps
-└── requirements-dev.txt   # Core + Whisper + dev tools
+│   ├── model.py        # Qwen3-TTS wrapper — device/dtype selection, generation params
+│   └── audio.py        # Audio I/O, Whisper transcription, speed and pitch adjustment
+├── api/
+│   ├── server.py       # FastAPI server
+│   └── requirements.txt
+├── web/
+│   ├── app/
+│   │   ├── page.tsx    # Single-page UI
+│   │   └── layout.tsx
+│   └── components/ui/  # shadcn/ui components
+├── Makefile
+├── pyproject.toml
+└── requirements-dev.txt
 ```
 
 ---
 
 ## Troubleshooting
 
-### `ffmpeg not found`
-
+**`ffmpeg not found`**
 ```bash
 brew install ffmpeg
 ```
 
-### Model download fails
+**Model download fails** — check your connection and ensure 2–4 GB free disk space. Models are cached by HuggingFace after first download.
 
-- Check your internet connection
-- Ensure ~2 GB of free disk space
-- Set a custom cache: `--cache-dir ~/models/`
+**UI shows a network error** — `make up` must be running. The UI calls `localhost:8000`; if the API isn't up, all requests fail.
 
-### MPS errors on Apple Silicon
-
-```bash
-# Check MPS availability
-python -c "import torch; print(torch.backends.mps.is_available())"
-
-# Fall back to CPU
-tts clone --device cpu ...
-```
-
-### Poor voice cloning quality
-
-1. Run `make transcribe` and verify the transcript matches the audio exactly
-2. Ensure reference audio is 10–20 seconds long
-3. Re-record in a quieter environment if there is background noise
+**Poor cloning quality** — verify the transcript matches the audio exactly, use a clean 10–20s recording, and try the 1.7B model.
 
 ---
 
-## Supported Languages
+## Stack
 
-English, Chinese, Japanese, Korean, German, French, Russian, Portuguese, Spanish, Italian
-
-Pass `--language <name>` or `LANGUAGE=<name>` to any command. Use `Auto` for automatic detection.
-
----
-
-## Resources
-
-- [Qwen3-TTS on Hugging Face](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-Base)
-- [Qwen3-TTS Technical Report](https://huggingface.co/papers/2601.15621)
-- [PyTorch MPS Backend](https://pytorch.org/docs/stable/notes/mps.html)
+| | |
+|---|---|
+| Model | Qwen3-TTS (0.6B or 1.7B) via `qwen-tts` |
+| GPU backend | PyTorch MPS (Apple Silicon) |
+| Transcription | OpenAI Whisper (local, `base` model) |
+| Audio post-processing | ffmpeg (speed, pitch), sox (tokenizer dep) |
+| Backend API | FastAPI + uvicorn |
+| Frontend | Next.js 16 · TypeScript · Tailwind CSS · shadcn/ui |

@@ -28,9 +28,6 @@ dev = [
     "ruff>=0.1.0",
 ]
 
-[project.scripts]
-tts = "voiceclone_qwen.cli:main"
-
 [tool.hatch.build.targets.wheel]
 packages = ["src/voiceclone_qwen"]
 
@@ -48,3 +45,6 @@ testpaths = ["tests"]
 python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
+markers = [
+    "slow: marks tests that require a model download (deselect with '-m \"not slow\"')",
+]

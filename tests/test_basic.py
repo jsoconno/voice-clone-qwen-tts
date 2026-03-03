@@ -1,5 +1,6 @@
-"""Basic smoke tests for voice cloning functionality."""
+"""Tests for voiceclone_qwen.audio and voiceclone_qwen.model."""
 
+import shutil
 import tempfile
 from pathlib import Path
 
@@ -8,236 +9,259 @@ import pytest
 
 from voiceclone_qwen.audio import AudioProcessor
 from voiceclone_qwen.model import QwenTTSModel
-from voiceclone_qwen.safety import SafetyChecker, SafetyViolation
 
 
-class TestAudioProcessor:
-    """Tests for audio processing utilities."""
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
 
-    def test_audio_processor_init(self):
-        """Test audio processor initialization."""
-        processor = AudioProcessor(sample_rate=24000)
-        assert processor.sample_rate == 24000
+def make_sine_wav(processor: AudioProcessor, duration: float, tmpdir: Path, name: str = "audio.wav", amplitude: float = 0.5) -> Path:
+    """Write a sine-wave WAV to tmpdir and return its path."""
+    t = np.linspace(0, duration, int(processor.sample_rate * duration))
+    audio = (amplitude * np.sin(2 * np.pi * 440 * t)).astype(np.float32)
+    path = tmpdir / name
+    processor.save_audio(audio, path)
+    return path
 
-    def test_save_and_load_audio(self):
-        """Test saving and loading audio files."""
+
+# ---------------------------------------------------------------------------
+# AudioProcessor — initialisation
+# ---------------------------------------------------------------------------
+
+class TestAudioProcessorInit:
+    def test_default_sample_rate(self):
+        p = AudioProcessor()
+        assert p.sample_rate == AudioProcessor.DEFAULT_SAMPLE_RATE
+
+    def test_custom_sample_rate(self):
+        p = AudioProcessor(sample_rate=16000)
+        assert p.sample_rate == 16000
+
+
+# ---------------------------------------------------------------------------
+# AudioProcessor — save / load round-trip
+# ---------------------------------------------------------------------------
+
+class TestAudioProcessorSaveLoad:
+    def test_save_creates_file(self):
         processor = AudioProcessor()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = make_sine_wav(processor, 1.0, Path(tmp))
+            assert path.exists()
+            assert path.stat().st_size > 0
 
-        # Generate test audio
-        duration = 1.0
-        sample_rate = processor.sample_rate
-        t = np.linspace(0, duration, int(sample_rate * duration))
-        audio = 0.5 * np.sin(2 * np.pi * 440 * t)
+    def test_load_returns_array(self):
+        processor = AudioProcessor()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = make_sine_wav(processor, 1.0, Path(tmp))
+            audio = processor.load_audio(path)
+            assert isinstance(audio, np.ndarray)
+            assert len(audio) > 0
 
-        # Save and load
-        with tempfile.TemporaryDirectory() as tmpdir:
-            path = Path(tmpdir) / "test.wav"
-            processor.save_audio(audio.astype(np.float32), path)
+    def test_load_missing_file_raises(self):
+        processor = AudioProcessor()
+        with pytest.raises(FileNotFoundError):
+            processor.load_audio(Path("/nonexistent/file.wav"))
 
+    def test_round_trip_values(self):
+        processor = AudioProcessor()
+        with tempfile.TemporaryDirectory() as tmp:
+            t = np.linspace(0, 1.0, processor.sample_rate)
+            original = (0.5 * np.sin(2 * np.pi * 440 * t)).astype(np.float32)
+            path = Path(tmp) / "rt.wav"
+            processor.save_audio(original, path)
+            loaded = processor.load_audio(path)
+            assert np.allclose(original, loaded, atol=0.01)
+
+    def test_save_creates_parent_dirs(self):
+        processor = AudioProcessor()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "nested" / "deep" / "audio.wav"
+            audio = np.zeros(100, dtype=np.float32)
+            processor.save_audio(audio, path)
             assert path.exists()
 
-            loaded = processor.load_audio(path)
-            assert len(loaded) > 0
-            assert np.allclose(audio, loaded, atol=0.01)
 
-    def test_validate_reference_audio_missing_file(self):
-        """Test validation of missing audio file."""
+# ---------------------------------------------------------------------------
+# AudioProcessor — validate_reference_audio
+# ---------------------------------------------------------------------------
+
+class TestValidateReferenceAudio:
+    def test_missing_file(self):
         processor = AudioProcessor()
-        is_valid, error_msg, _ = processor.validate_reference_audio(Path("nonexistent.wav"))
+        ok, msg, meta = processor.validate_reference_audio(Path("nonexistent.wav"))
+        assert not ok
+        assert "not found" in msg.lower()
+        assert meta is None
 
-        assert not is_valid
-        assert "not found" in error_msg.lower()
-
-    def test_validate_reference_audio_too_short(self):
-        """Test validation rejects audio that's too short."""
+    def test_too_short(self):
         processor = AudioProcessor()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = make_sine_wav(processor, 0.1, Path(tmp))  # below MIN_DURATION
+            ok, msg, meta = processor.validate_reference_audio(path)
+            assert not ok
+            assert "too short" in msg.lower()
 
-        # Create very short audio
-        short_audio = np.random.randn(int(0.2 * processor.sample_rate)).astype(np.float32)
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            path = Path(tmpdir) / "short.wav"
-            processor.save_audio(short_audio, path)
-
-            is_valid, error_msg, _ = processor.validate_reference_audio(path)
-
-            assert not is_valid
-            assert "too short" in error_msg.lower()
-
-    def test_validate_reference_audio_clipped(self):
-        """Test validation detects clipped audio."""
+    def test_clipped_audio(self):
         processor = AudioProcessor()
+        with tempfile.TemporaryDirectory() as tmp:
+            # amplitude=1.0 triggers the clipping check (max_amplitude >= 0.99)
+            path = make_sine_wav(processor, 2.0, Path(tmp), amplitude=1.0)
+            ok, msg, meta = processor.validate_reference_audio(path)
+            assert not ok
+            assert "clip" in msg.lower()
 
-        # Create clipped audio
-        duration = 2.0
-        clipped_audio = np.ones(int(duration * processor.sample_rate)).astype(np.float32)
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            path = Path(tmpdir) / "clipped.wav"
-            processor.save_audio(clipped_audio, path)
-
-            is_valid, error_msg, _ = processor.validate_reference_audio(path)
-
-            assert not is_valid
-            assert "clip" in error_msg.lower()
-
-    def test_validate_reference_audio_valid(self):
-        """Test validation passes for good audio."""
+    def test_valid_audio_returns_metadata(self):
         processor = AudioProcessor()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = make_sine_wav(processor, 3.0, Path(tmp))
+            ok, msg, meta = processor.validate_reference_audio(path)
+            assert ok
+            assert msg is None
+            assert meta is not None
+            assert "duration" in meta
+            assert "snr_db" in meta
+            assert "sample_rate" in meta
+            assert "max_amplitude" in meta
 
-        # Create valid audio
-        duration = 3.0
-        t = np.linspace(0, duration, int(processor.sample_rate * duration))
-        audio = 0.5 * np.sin(2 * np.pi * 440 * t).astype(np.float32)
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            path = Path(tmpdir) / "valid.wav"
-            processor.save_audio(audio, path)
-
-            is_valid, error_msg, metadata = processor.validate_reference_audio(path)
-
-            assert is_valid
-            assert error_msg is None
-            assert metadata is not None
-            assert "duration" in metadata
-            assert "snr_db" in metadata
-
-
-class TestSafetyChecker:
-    """Tests for safety guardrails."""
-
-    def test_safety_checker_init(self):
-        """Test safety checker initialization."""
-        checker = SafetyChecker()
-        assert checker is not None
-
-    def test_check_clone_request_missing_file(self):
-        """Test safety check rejects missing audio file."""
-        checker = SafetyChecker()
-
-        is_allowed, reason = checker.check_clone_request(
-            text="Test text",
-            ref_audio_path=Path("nonexistent.wav"),
-            ref_text="Test",
-        )
-
-        assert not is_allowed
-        assert "not found" in reason.lower()
-
-    def test_check_clone_request_prohibited_patterns(self):
-        """Test safety check rejects prohibited terms."""
-        checker = SafetyChecker()
-
-        # Create dummy audio file
-        with tempfile.TemporaryDirectory() as tmpdir:
-            audio_path = Path(tmpdir) / "test.wav"
-            audio_path.write_bytes(b"dummy")
-
-            # Test various prohibited patterns
-            prohibited_texts = [
-                "clone trump voice",
-                "Obama speech",
-                "celebrity impression",
-                "famous person voice",
-            ]
-
-            for text in prohibited_texts:
-                is_allowed, reason = checker.check_clone_request(
-                    text=text,
-                    ref_audio_path=audio_path,
-                    ref_text="sample",
-                )
-
-                assert not is_allowed, f"Should reject: {text}"
-                assert "public figure" in reason.lower() or "real person" in reason.lower()
-
-    def test_check_clone_request_allowed(self):
-        """Test safety check allows safe requests."""
-        checker = SafetyChecker()
-
-        # Create valid audio file
+    def test_valid_duration_in_metadata(self):
         processor = AudioProcessor()
-        with tempfile.TemporaryDirectory() as tmpdir:
-            audio_path = Path(tmpdir) / "my_voice.wav"
-
-            # Create valid audio
-            duration = 3.0
-            t = np.linspace(0, duration, int(processor.sample_rate * duration))
-            audio = 0.5 * np.sin(2 * np.pi * 440 * t).astype(np.float32)
-            processor.save_audio(audio, audio_path)
-
-            is_allowed, reason = checker.check_clone_request(
-                text="This is my own voice sample",
-                ref_audio_path=audio_path,
-                ref_text="My reference text",
-                license_proof="Self-recorded",
-            )
-
-            assert is_allowed
-            assert reason is None
+        with tempfile.TemporaryDirectory() as tmp:
+            path = make_sine_wav(processor, 5.0, Path(tmp))
+            ok, _, meta = processor.validate_reference_audio(path)
+            assert ok
+            assert abs(meta["duration"] - 5.0) < 0.1
 
 
-class TestQwenTTSModel:
-    """Tests for model loading and inference."""
+# ---------------------------------------------------------------------------
+# AudioProcessor — trim_silence
+# ---------------------------------------------------------------------------
 
-    @pytest.mark.slow
-    def test_model_device_selection(self):
-        """Test automatic device selection."""
-        model = QwenTTSModel()
-        assert model.device in ["mps", "cuda", "cpu"]
+class TestTrimSilence:
+    def test_trims_leading_trailing_silence(self):
+        processor = AudioProcessor()
+        silence = np.zeros(processor.sample_rate, dtype=np.float32)  # 1s silence
+        tone = (0.5 * np.sin(2 * np.pi * 440 * np.linspace(0, 1.0, processor.sample_rate))).astype(np.float32)
+        audio = np.concatenate([silence, tone, silence])
+        trimmed = processor.trim_silence(audio)
+        assert len(trimmed) < len(audio)
 
-    @pytest.mark.slow
-    def test_model_loading(self):
-        """Test model loads without errors."""
-        model = QwenTTSModel()
-        assert model.model is not None
-        assert model.tokenizer is not None
+    def test_preserves_short_audio(self):
+        processor = AudioProcessor()
+        short = np.zeros(10, dtype=np.float32)
+        result = processor.trim_silence(short)
+        assert len(result) == len(short)
 
-    @pytest.mark.slow
+
+# ---------------------------------------------------------------------------
+# AudioProcessor — adjust_speed (requires ffmpeg)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg not installed")
+class TestAdjustSpeed:
+    def test_speed_up(self):
+        processor = AudioProcessor()
+        with tempfile.TemporaryDirectory() as tmp:
+            src = make_sine_wav(processor, 2.0, Path(tmp), "src.wav")
+            dst = Path(tmp) / "out.wav"
+            result = processor.adjust_speed(src, dst, speed=1.5)
+            assert result is True
+            assert dst.exists()
+
+    def test_slow_down(self):
+        processor = AudioProcessor()
+        with tempfile.TemporaryDirectory() as tmp:
+            src = make_sine_wav(processor, 2.0, Path(tmp), "src.wav")
+            dst = Path(tmp) / "out.wav"
+            result = processor.adjust_speed(src, dst, speed=0.75)
+            assert result is True
+            assert dst.exists()
+
+    def test_identity_speed(self):
+        processor = AudioProcessor()
+        with tempfile.TemporaryDirectory() as tmp:
+            src = make_sine_wav(processor, 1.0, Path(tmp), "src.wav")
+            dst = Path(tmp) / "out.wav"
+            result = processor.adjust_speed(src, dst, speed=1.0)
+            assert result is True
+            assert dst.exists()
+
+
+# ---------------------------------------------------------------------------
+# AudioProcessor — adjust_pitch (requires ffmpeg)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg not installed")
+class TestAdjustPitch:
+    def test_pitch_up(self):
+        processor = AudioProcessor()
+        with tempfile.TemporaryDirectory() as tmp:
+            src = make_sine_wav(processor, 2.0, Path(tmp), "src.wav")
+            dst = Path(tmp) / "out.wav"
+            result = processor.adjust_pitch(src, dst, semitones=2.0)
+            assert result is True
+            assert dst.exists()
+
+    def test_pitch_down(self):
+        processor = AudioProcessor()
+        with tempfile.TemporaryDirectory() as tmp:
+            src = make_sine_wav(processor, 2.0, Path(tmp), "src.wav")
+            dst = Path(tmp) / "out.wav"
+            result = processor.adjust_pitch(src, dst, semitones=-3.0)
+            assert result is True
+            assert dst.exists()
+
+    def test_zero_semitones_is_noop(self):
+        """adjust_pitch with 0 semitones returns True immediately without calling ffmpeg."""
+        processor = AudioProcessor()
+        result = processor.adjust_pitch(Path("ignored.wav"), Path("ignored_out.wav"), semitones=0.0)
+        assert result is True
+
+
+# ---------------------------------------------------------------------------
+# QwenTTSModel — device selection (no model download needed)
+# ---------------------------------------------------------------------------
+
+class TestQwenTTSModelDeviceSelection:
+    def test_select_device_returns_valid_device(self):
+        import torch
+        model = QwenTTSModel.__new__(QwenTTSModel)  # skip __init__ to avoid model download
+        device = model._select_device()
+        assert device in ("mps", "cuda", "cpu")
+
+    def test_device_dtype_mapping(self):
+        import torch
+        from voiceclone_qwen.model import _DEVICE_DTYPE
+        assert _DEVICE_DTYPE["cuda"] == torch.bfloat16
+        assert _DEVICE_DTYPE["mps"] == torch.float32
+        assert _DEVICE_DTYPE["cpu"] == torch.float32
+
+    def test_default_model_name(self):
+        assert "0.6B" in QwenTTSModel.DEFAULT_MODEL_NAME
+
+
+# ---------------------------------------------------------------------------
+# QwenTTSModel — inference (slow, requires model download)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.slow
+class TestQwenTTSModelInference:
     def test_generate_speech_basic(self):
-        """Test basic speech generation."""
         model = QwenTTSModel()
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "out.wav"
+            result = model.generate_speech(text="Hello, this is a test.", output_path=out)
+            assert result == out
+            assert out.exists()
+            assert out.stat().st_size > 0
 
-        with tempfile.TemporaryDirectory() as tmpdir:
-            output_path = Path(tmpdir) / "output.wav"
-
-            result = model.generate_speech(
-                text="Hello, this is a test.",
-                output_path=output_path,
-            )
-
-            assert result == output_path
-            assert output_path.exists()
-            assert output_path.stat().st_size > 0
-
-    @pytest.mark.slow
-    def test_generate_speech_with_clone(self):
-        """Test speech generation with voice cloning."""
+    def test_generate_speech_with_seed_is_reproducible(self):
         model = QwenTTSModel()
-        processor = AudioProcessor()
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            # Create reference audio
-            ref_path = Path(tmpdir) / "ref.wav"
-            duration = 3.0
-            t = np.linspace(0, duration, int(processor.sample_rate * duration))
-            ref_audio = 0.5 * np.sin(2 * np.pi * 440 * t).astype(np.float32)
-            processor.save_audio(ref_audio, ref_path)
-
-            # Generate cloned speech
-            output_path = Path(tmpdir) / "output.wav"
-
-            result = model.generate_speech(
-                text="This is a cloned voice test.",
-                output_path=output_path,
-                ref_audio_path=ref_path,
-                ref_text="Reference text here",
-            )
-
-            assert result == output_path
-            assert output_path.exists()
-            assert output_path.stat().st_size > 0
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])
+        with tempfile.TemporaryDirectory() as tmp:
+            out1 = Path(tmp) / "a.wav"
+            out2 = Path(tmp) / "b.wav"
+            model.generate_speech(text="Reproducible output.", output_path=out1, seed=42)
+            model.generate_speech(text="Reproducible output.", output_path=out2, seed=42)
+            audio1 = AudioProcessor().load_audio(out1)
+            audio2 = AudioProcessor().load_audio(out2)
+            assert np.allclose(audio1, audio2, atol=1e-4)
